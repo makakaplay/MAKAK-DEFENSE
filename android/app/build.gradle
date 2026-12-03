@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'com.makakaplay.defense'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.makakaplay.defense'
+        minSdk 26
+        targetSdk 35
+        versionCode 90001
+        versionName '0.9.0-beta.1'
+    }
+
+    sourceSets {
+        main {
+            assets.srcDir(layout.projectDirectory.dir('../../dist'))
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
+
+tasks.named('preBuild').configure {
+    doFirst {
+        if (!layout.projectDirectory.file('../../dist/index.html').asFile.exists()) {
+            throw new GradleException('Build the web bundle with node scripts/build.mjs first.')
+        }
+    }
+}
