@@ -1,6 +1,6 @@
 # Графика
 
-Растровые иллюстрации созданы для MAKAK DEFENSE встроенным ImageGen и сохранены в оптимизированных игровых форматах. Атласы нарезаны на отдельные портреты и фоны. Часть защитников, врагов и боссов в этой версии используют общие портреты.
+Растровые иллюстрации созданы для MAKAK DEFENSE встроенным ImageGen и сохранены в оптимизированных игровых форматах. Атласы нарезаны на отдельные портреты и фоны. Каждому из 110 игровых защитников, врагов и боссов назначена отдельная иллюстрация или ячейка атласа. Персонажи используют процедурные трансформации спрайтов в бою.
 
 | Ресурс | Задание генерации |
 | --- | --- |
@@ -10,5 +10,14 @@
 | `assets/unit-0.webp` — `assets/unit-15.webp` | Transparent 4×4 sprite atlas: four macaque defenders, two elemental flowers, arrow turret, spore cap, and eight jungle enemies including the Boar King. |
 | `assets/unit-16.webp` — `assets/unit-40.webp` | Transparent 5×5 sprite atlas: macaque specialists, jungle plants, mechanical defenses and five enemy archetypes. Individual silhouettes with warm directional lighting. |
 | `assets/icon-*.png` | Square original warrior macaque head with teal bandana and golden emblem, deep pine background, emerald rim-light and jungle leaves. Size variants include iOS and maskable PWA. |
+
+Дополнительные атласы созданы встроенным ImageGen. Задания для них включали пять рядов с заданным порядком персонажей и отдельными прозрачными ячейками.
+
+| Ресурс | Задание генерации |
+| --- | --- |
+| `assets/reinforcements.webp` | 25 full-body right-facing jungle defenders, including macaque specialists, unusual plants, walls and turrets. |
+| `assets/frontier.webp` | Seven right-facing mechanical defenders and 18 left-facing campaign foes, from swamp animals through the obsidian and scrap factions. |
+| `assets/champions.webp` | Ten remaining enemies, nine distinctive bosses, and six miniature settlement buildings. |
+| `assets/village.webp` | Aerial warm jungle village with moss, wooden paths, a calm river and open building plots. |
 
 Музыкальные темы и игровые звуки синтезируются через Web Audio. Внешние звуковые файлы не требуются.

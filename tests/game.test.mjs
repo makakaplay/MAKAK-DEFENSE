@@ -180,3 +180,91 @@ test('fire consumes poison and injures neighboring enemies', () => {
   assert.equal(nearby.hp,hp-17);
   assert.ok(b.events.some(event=>event.combo==='spores'));
 });
+test('field lesson follows real actions and does not require missing cards', async () => {
+  const { fieldLesson }=await import('../src/tutorial.js');
+  const b=new Battle(makeLevel(1),deck);
+  assert.equal(fieldLesson(b,null).id,'select-support');
+  assert.equal(fieldLesson(b,'farmer').id,'place-support');
+  b.place('farmer',0,0);
+  assert.equal(fieldLesson(b,'farmer').id,'collect');
+  b.collect(b.drop(0,0,20));
+  assert.equal(fieldLesson(b,'farmer').id,'place-attacker');
+  b.place('thrower',1,0);
+  assert.equal(fieldLesson(b,'thrower').id,'cooldown');
+  for(let i=0;i<45;i++) b.step(.1);
+  assert.equal(fieldLesson(b,'thrower').id,'ability');
+  b.ability();
+  assert.equal(fieldLesson(b,'thrower'),null);
+  const sparse=new Battle(makeLevel(1),['archer']);
+  assert.equal(fieldLesson(sparse,null).id,'place-attacker');
+});
+
+test('three-star mastery changes behavior and village research survives save migration', async () => {
+  const { defenderUnlocked }=await import('../src/save.js');
+  const b=new Battle(arena,deck,{upgrades:{farmer:{level:3,path:'power'},gorilla:{level:3,path:'guard'}}});
+  b.place('farmer',0,0);
+  b.place('gorilla',1,0);
+  assert.equal(b.grid[0][0].mastery,'harvest');
+  assert.equal(b.grid[1][0].mastery,'fortify');
+  assert.ok(b.grid[1][0].shield>0);
+  for(let i=0;i<42;i++) b.step(.1);
+  assert.ok(b.drops.some(drop=>drop.amount>defenders.farmer.income));
+  const save=createSave();
+  save.buildings.farm=3;
+  assert.ok(defenderUnlocked(save,'banana'));
+  save.deck=['farmer','banana'];
+  save.upgrades.banana={level:2,path:'power'};
+  const restored=normalizeSave(save);
+  assert.deepEqual(restored.deck,['farmer','banana']);
+  assert.equal(restored.upgrades.banana.level,2);
+});
+
+test('real encounters populate intel and reward distinct tactical feats', async () => {
+  const { achievements }=await import('../src/save.js');
+  const b=new Battle(arena,deck);
+  const enemy=b.spawn({enemy:'rhino',row:0});
+  b.hurt(enemy,1,'ice',{freeze:2});
+  b.hurt(enemy,20,'heavy');
+  const save=createSave();
+  award(save,b,1,'campaign');
+  assert.equal(save.stats.seen.rhino,1);
+  assert.equal(save.stats.shatters,1);
+  const awards=achievements(save);
+  assert.equal(awards.length,80);
+  assert.ok(awards.find(badge=>badge.id==='first-shatter').done);
+});
+
+test('all defenders, regular enemies and bosses have their own visual frame', async () => {
+  const { artFrame }=await import('../src/art.js');
+  const units=[...Object.values(defenders),...Object.values(enemies)];
+  const art=units.map(unit=>artFrame(unit)).map(frame=>frame.path+':'+frame.index);
+  assert.equal(new Set(art).size,110);
+});
+
+test('curated challenges explain limits and deploy their garrisons to valid tiles', () => {
+  for(const n of [35,115,133,138,155,194,195]) assert.ok(makeLevel(n).operation.story);
+  const level=makeLevel(115);
+  const battle=new Battle(level,deck);
+  assert.equal(battle.grid[2][3].id,'flower');
+  assert.equal(battle.actions,0);
+  battle.actions=level.actionLimit;
+  assert.equal(battle.place('farmer',0,0),'limit');
+});
+
+test('reverse defense responds to a flight threat and can be outflanked', () => {
+  const battle=new Battle(makeLevel(1,'reverse'),[]);
+  battle.summon('bat',2);
+  battle.step(.1);
+  assert.equal(battle.grid[2][3].id,'archer');
+  for(let i=0;i<1430&&battle.status==='running';i++){
+    if(i%27===0){
+      const weakest=battle.grid.map((lane,row)=>({
+        row,score:lane.filter(tower=>tower?.spec.damage).length*2+lane.filter(Boolean).length+
+          battle.enemies.filter(enemy=>enemy.row===row).length*.17,
+      })).sort((a,b)=>a.score-b.score)[0].row;
+      battle.summon('hyena',weakest);
+    }
+    battle.step(.1);
+  }
+  assert.equal(battle.status,'won');
+});

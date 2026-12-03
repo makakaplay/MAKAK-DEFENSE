@@ -1,4 +1,6 @@
-export const VERSION = '0.9.0-beta.1';
+import { operations } from './operations.js';
+
+export const VERSION = '0.9.0-beta.2';
 export function random(seed) {
   function next() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -204,7 +206,7 @@ export function makeWave(level, index) {
   const total = level.waveCount;
   const intensity=Math.min(world,3)-(world>=8&&index===0?2:0);
   const count = Math.min(30, (world===0?2:4) + Math.floor(local/7) + intensity + index*(world===0||survival?2:1));
-  const at = index===0 ? (mode==='boss'?7:12) : 14 + index*(world===0?27:29);
+  const at = index===0 ? (mode==='boss'?7:12) : 14 + index*(world===0?27:29)+(level.operation?.gap??0)*index;
   const lead = (number + index*2)%rows;
   const units = [];
   if (level.boss && index === total-1) units.push({at:2,enemy:level.boss,row:Math.floor(rows/2)});
@@ -228,6 +230,7 @@ export function makeLevel(number,mode='campaign',options={}) {
   const local = (number-1)%20+1;
   const region = worlds[world];
   const final = (local===20 && ['campaign','hardcore'].includes(mode)) || mode==='boss';
+  const operation=mode==='campaign'?operations[number]??null:null;
   const special = !final && mode!=='sandbox'&&mode!=='reverse' && (local%5===0 || mode==='challenge');
   const trial = options.trial ?? (special ? trials[(world*3+Math.floor(local/5)+2)%trials.length][0]:null);
   const rows = trial==='crossfire'?4:5;
@@ -248,7 +251,7 @@ export function makeLevel(number,mode='campaign',options={}) {
   const sandboxBananas = Number.isFinite(options.bananas)?Math.round(options.bananas):600;
   const bananas = mode==='sandbox'?Math.min(3000,Math.max(100,sandboxBananas)):mode==='reverse'?300:mode==='hardcore'?215:trial==='scarcity'?220:world===0?300:345+world*40+Math.max(0,world-6)*55;
   const boss = final ? region.boss:null;
-  const level = {number,world,local,rows,cols,weather,trial,mode,terrain,bananas,boss,waveCount,
+  const level = {number,world,local,rows,cols,weather,trial,mode,terrain,bananas:bananas+(operation?.reserve??0),boss,waveCount,operation,actionLimit:trial==='limited'?operation?.limit??16:null,
     integrity: mode==='hardcore'?1:3, income:trial==='scarcity'?14+world*6:weather==='night'?20+world*8:28+world*9+Math.max(0,world-6)*5,
     difficulty:Math.max(.8,Math.min(1.7,.92 + local*.009+(mode==='hardcore'?.4:0))),
     enemyPool: options.enemyPool?.filter(id=>enemyIds.includes(id))??null};

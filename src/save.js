@@ -1,6 +1,9 @@
-import { buildings, commanders, defenders, modes } from './content.js';
+import { buildings, commanders, defenders, enemies, modes, worlds } from './content.js';
+import { defenderUnlocked } from './progression.js';
+export { defenderUnlocked } from './progression.js';
 
 const KEY='makak.save';
+const tactics=['collected','abilities','shatters','spores','ignitions','chains','guards','salvages','healed','airKills','metalKills','breaches'];
 const BACKUP='makak.save.backup';
 const asObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value:{};
 const integer=(n,max=1e9)=>typeof n==='number'&&Number.isFinite(n)?Math.min(max,Math.max(0,Math.floor(n))):0;
@@ -15,7 +18,7 @@ export function createSave() {
     wallet:{coins:0,stars:0,crystals:0,parts:0,seeds:0},
     stars:{},upgrades:{},buildings:{},records:{},deck:['farmer','thrower','archer','gorilla','frost','flower'],
     commander:'supply', settings:{language:'ru',master:75,music:36,sfx:75,quality:'high',vibration:true,hints:true},
-    stats:{seconds:0,battles:0,wins:0,losses:0,kills:0,bosses:0,survival:0,uses:0,used:{},earned:{},seen:{}}
+    stats:{seconds:0,battles:0,wins:0,losses:0,kills:0,bosses:0,survival:0,uses:0,perfect:0,clearWeather:{},playedModes:{},used:{},earned:{},seen:{},...Object.fromEntries(tactics.map(key=>[key,0]))}
   };
 }
 
@@ -31,15 +34,17 @@ export function normalizeSave(input) {
   save.wallet.stars=Math.max(save.wallet.stars,Object.values(save.stars).reduce((total,stars)=>total+stars,0));
   const bounded=filterRecord(input.buildings,buildings.map(([id])=>id),3);
   save.buildings=bounded;
-  for(const [id,spec] of Object.entries(defenders)) {
+  for(const id of Object.keys(defenders)) {
     const upgrade=asObject(asObject(input.upgrades)[id]);
     const level=integer(upgrade.level,3);
-    if(level&&spec.unlock<=save.unlocked) save.upgrades[id]={level,path:upgrade.path==='guard'?'guard':'power'};
+    if(level&&defenderUnlocked(save,id)) save.upgrades[id]={level,path:upgrade.path==='guard'?'guard':'power'};
   }
   save.records=filterRecord(input.records,modes.map(mode=>mode.id),2000);
   save.stats.used=filterRecord(asObject(input.stats).used,Object.keys(defenders));
   save.stats.earned=filterRecord(asObject(input.stats).earned,Object.keys(save.wallet));
-  save.stats.seen=filterRecord(asObject(input.stats).seen,Object.keys(defenders));
+  save.stats.seen=filterRecord(asObject(input.stats).seen,Object.keys(enemies));
+  save.stats.clearWeather=filterRecord(asObject(input.stats).clearWeather,['day','night','rain','storm','fog','snow','sand','heat','wind']);
+  save.stats.playedModes=filterRecord(asObject(input.stats).playedModes,modes.map(mode=>mode.id));
   for(const key in save.stats) if(typeof save.stats[key]==='number') save.stats[key]=integer(asObject(input.stats)[key]);
   const settings=asObject(input.settings);
   for(const key of ['master','music','sfx']) if(typeof settings[key]==='number') save.settings[key]=integer(settings[key],100);
@@ -48,7 +53,7 @@ export function normalizeSave(input) {
   save.settings.quality=settings.quality==='low'?'low':'high';
   const commander=commanders.find(c=>c.id===input.commander&&c.unlock<=save.unlocked);
   if(commander) save.commander=commander.id;
-  const deck=Array.isArray(input.deck)?[...new Set(input.deck)].filter(id=>Object.hasOwn(defenders,id)&&defenders[id].unlock<=save.unlocked).slice(0,6):[];
+  const deck=Array.isArray(input.deck)?[...new Set(input.deck)].filter(id=>defenderUnlocked(save,id)).slice(0,6):[];
   if(deck.length) save.deck=deck;
   return save;
 }
@@ -100,6 +105,16 @@ export function award(save,result,number,mode) {
   stats[victory?'wins':'losses']++;
   stats.kills+=result.kills;
   stats.bosses+=result.bossKills??0;
+  stats.playedModes[mode]=(stats.playedModes[mode]??0)+1;
+  for(const key of tactics) stats[key]+=integer(result.facts?.[key]);
+  if(!['reverse','sandbox'].includes(mode)) for(const [id,total] of Object.entries(result.seen??{})) {
+    if(Object.hasOwn(enemies,id)) stats.seen[id]=(stats.seen[id]??0)+integer(total);
+  }
+  if(victory&&mode==='campaign'&&result.integrity===3&&!result.facts?.guards) stats.perfect++;
+  if(victory&&result.level?.weather) {
+    const weather=result.level.weather;
+    stats.clearWeather[weather]=(stats.clearWeather[weather]??0)+1;
+  }
   for(const [id,n] of Object.entries(result.placed)) {
     stats.uses+=n;
     stats.used[id]=(stats.used[id]??0)+n;
@@ -128,16 +143,56 @@ export function award(save,result,number,mode) {
   return earned;
 }
 
-const achievementGroups=[
+const milestoneGroups=[
  ['wins','Победы','Wins',[1,3,7,12,20,30,50,80,120,200]],
  ['kills','Поверженные враги','Enemies defeated',[10,30,60,100,200,400,700,1100,1600,2400]],
  ['bosses','Поверженные боссы','Bosses defeated',[1,2,3,4,5,6,7,8,9,10]],
  ['uses','Размещения','Defenders deployed',[5,12,25,40,70,100,170,250,400,600]],
- ['survival','Волны выживания','Survival waves',[2,3,4,5,7,9,12,15,20,25]]
+ ['survival','Волны выживания','Survival waves',[2,3,4,5,7,9,12,15,20,25]],
 ];
-export function achievements(save) {
-  return achievementGroups.flatMap(([id,ru,en,marks])=>marks.map((target,index)=>({
-    id:id+'-'+index,name:[ru,en],target,progress:save.stats[id],done:save.stats[id]>=target
-  })));
-}
 
+export function achievements(save) {
+  const {stats,buildings,records,stars,wallet}=save;
+  const clearedWorlds=worlds.filter((_,i)=>stars[(i+1)*20]).length;
+  const diverseDeck=Object.keys(stats.used).length;
+  const intel=Object.keys(stats.seen).length;
+  const deeds=[
+    ['first-shatter','Первый раскол','First shatter',stats.shatters,1],
+    ['icebreaker','Ледокол','Icebreaker',stats.shatters,12],
+    ['first-spores','Вспышка спор','Spore flash',stats.spores,1],
+    ['ignition','Огненный кокос','Flaming coconut',stats.ignitions,1],
+    ['conductive','Мокрая цепь','Conductive water',stats.chains,1],
+    ['captain','Приказ капитана','Captain’s order',stats.abilities,1],
+    ['radio','На связи','On the radio',stats.abilities,20],
+    ['first-harvest','Первая гроздь','First harvest',stats.collected,1],
+    ['harvest','Сборщик урожая','Harvester',stats.collected,60],
+    ['salvage','Разбор на месте','Field salvage',stats.salvages,5],
+    ['field-medic','Полевой медик','Field medic',stats.healed,400],
+    ['anti-air','Контроль воздуха','Air superiority',stats.airKills,20],
+    ['scrap-yard','Груда деталей','Scrap yard',stats.metalKills,35],
+    ['shut-gate','Целые ворота','Intact gates',stats.perfect,5],
+    ['strike-back','Удар в тыл','Behind the lines',stats.breaches,3],
+    ['storm','Гроза позади','Through the storm',stats.clearWeather.storm,1],
+    ['heat','Жаркий рубеж','Scorching front',stats.clearWeather.heat,1],
+    ['night','В темноте','After dark',stats.clearWeather.night,1],
+    ['all-modes','Восемь маршрутов','Eight routes',Object.keys(stats.playedModes).length,8],
+    ['trial','Зачёт испытания','Trial completed',records.challenge?1:0,1],
+    ['hardcore','Последний рубеж','Last stand',records.hardcore?1:0,1],
+    ['worlds','За горизонтом','Beyond the horizon',clearedWorlds,5],
+    ['finale','Сердце мира','Heart of the world',stars[200]?1:0,1],
+    ['stars','Полное созвездие','Constellation',wallet.stars,100],
+    ['roster','Разведотряд','Field rotation',diverseDeck,24],
+    ['intel','Полевой архив','Field archive',intel,30],
+    ['village','Большая деревня','Growing village',Object.keys(buildings).length,9],
+    ['research','Открытие мастерской','Village research',Object.values(buildings).filter(rank=>rank>=3).length,1],
+    ['train','Школа мастерства','Master class',Object.values(save.upgrades).filter(upgrade=>upgrade.level===3).length,3],
+    ['first-boss','Первая корона','First crown',clearedWorlds,1],
+  ];
+  const milestones=milestoneGroups.flatMap(([id,ru,en,marks])=>marks.map((target,index)=>[
+    id+'-'+index,ru,en,stats[id],target
+  ]));
+  return [...deeds,...milestones].map(([id,ru,en,count,target])=>{
+    const progress=integer(count);
+    return {id,name:[ru,en],target,progress,done:progress>=target};
+  });
+}

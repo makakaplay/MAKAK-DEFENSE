@@ -1,7 +1,13 @@
 export function createViews(ctx) {
-  const { t,n,s,artPath,worldPath,VERSION,worlds,defenders,enemies,enemyIds,bossIds,commanders,modes,buildings,weatherRules,trials,traits,weaknesses,combos,effects,achievements,nextCampaign }=ctx;
+  const { t,n,s,artFrame,buildingFrame,worldPath,VERSION,worlds,defenders,enemies,enemyIds,bossIds,commanders,modes,buildings,weatherRules,trials,traits,weaknesses,combos,effects,achievements,nextCampaign,defenderUnlocked,research,previewMastery,rankEffect,villageBenefits,bossTactics }=ctx;
   const btn=(action,label,kind='',extra='')=>`<button class="button ${kind}" data-action="${action}" ${extra}>${label}</button>`;
-  const img=(unit,cls='')=>`<img class="${cls}" src="${artPath(unit)}" alt="" draggable="false">`;
+  const portrait=(frame,cls='')=>{
+    if(frame.columns===1) return `<img class="${cls}" src="${frame.path}" alt="" draggable="false">`;
+    const px=100*(frame.index%frame.columns)/(frame.columns-1);
+    const py=100*Math.floor(frame.index/frame.columns)/(frame.columns-1);
+    return `<span class="portrait ${cls}" aria-hidden="true" style="--sprite:url('${frame.path}');--sprite-x:${px}%;--sprite-y:${py}%"></span>`;
+  };
+  const img=(unit,cls='')=>portrait(artFrame(unit),cls);
   const header=(screen)=>{
     const entries=[['map',t('Кампания','Campaign')],['modes',t('Режимы','Modes')],['codex',t('Энциклопедия','Codex')],['settlement',t('Поселение','Village')]];
     return `<header class="site-head"><div class="wrap head-inner"><button class="brand" data-action="home" aria-label="MAKAK PLAY · ${t('Главная','Home')}"><img src="./assets/icon-192.png" alt=""><span>MAKAK <b>PLAY</b></span></button><nav class="site-nav" aria-label="${t('Навигация','Navigation')}">${entries.map(([id,label])=>`<button data-action="${id}" ${id===screen?'aria-current="page"':''}>${label}</button>`).join('')}</nav><div class="head-tools"><button class="tool currency" data-action="profile" aria-label="${t('Профиль','Profile')}" title="${t('Профиль','Profile')}">◈ ${s().wallet.stars}</button><button class="tool" data-action="language" aria-label="${t('Switch language to English','Переключить язык на русский')}">${t('EN','RU')}</button><button class="tool square" data-action="settings" aria-label="${t('Настройки','Settings')}" title="${t('Настройки','Settings')}">⚙</button></div></div></header>`;
@@ -54,13 +60,15 @@ export function createViews(ctx) {
     const region=worlds[level.world], reverse=level.mode==='reverse', draft=level.mode==='random', free=level.mode==='sandbox';
     const trial=trials.find(x=>x[0]===level.trial);
     const threats=reverse?[]:[...new Set(level.waves.flatMap(wave=>wave.units.map(unit=>unit.enemy)))].sort((a,b)=>Number(!!enemies[b].boss)-Number(!!enemies[a].boss));
-    const units=Object.values(defenders).filter(d=>(free||d.unlock<=s().unlocked)&&!(level.trial==='nature'&&d.metal));
+    const units=Object.values(defenders).filter(d=>(free||defenderUnlocked(s(),d.id))&&!(level.trial==='nature'&&d.metal));
     const weather=weatherRules[level.weather];
     const bmode=modes.find(m=>m.id===level.mode);
     const title=level.boss?n(enemies[level.boss].name):`${t('Операция','Operation')} ${String(level.number).padStart(2,'0')}`;
-    const blurb=reverse?t('Выберите захватчика и отправьте его по любой дорожке. Для победы нужны три прорыва обороны за 145 секунд.','Select a raider and send it down a lane. Break through three times within 145 seconds to win.'):n(region.story);
+    const blurb=reverse?t('Выберите захватчика и отправьте его по любой дорожке. Для победы нужны три прорыва обороны за 145 секунд.','Select a raider and send it down a lane. Break through three times within 145 seconds to win.'):n(level.operation?.story??region.story);
     const cover=`<div class="brief-banner" style="--art:url('${worldPath(level.world)}')"><p class="eyebrow">${n(bmode.name)} · ${n(region.name)}</p><h2>${title}</h2><p>${blurb}</p>${chips([weather[t(0,1)],level.rows+' × '+level.cols,reverse?t('145 секунд','145 seconds'):level.mode==='survival'?t('Бесконечные волны','Endless waves'):level.waveCount+' '+t('волн','waves'),level.bananas+' '+t('бананов на старте','starting bananas')])}</div>`;
-    let side=`<section class="panel"><h2>${t('Разведданные','Intel')}</h2><p>${weather[t(2,3)]}</p>${trial?`<p class="note"><b>${trial[t(1,2)]}</b><br>${trial[t(3,4)]}</p>`:''}`;
+    let side=`<section class="panel"><h2>${t('Разведданные','Intel')}</h2><p>${weather[t(2,3)]}</p>${trial?`<p class="note"><b>${trial[t(1,2)]}</b><br>${level.actionLimit?t('Лимит размещений','Placement limit')+' · '+level.actionLimit:trial[t(3,4)]}</p>`:''}`;
+    if(level.operation?.garrison) side+=`<p class="note">${t('На поле уже есть гарнизон','A garrison is already deployed')} · ${[...new Set(level.operation.garrison.map(([id])=>n(defenders[id].name)))].join(', ')}</p>`;
+    if(level.boss) side+=`<p class="note">${n(bossTactics[enemies[level.boss].power])}</p>`;
     if(threats.length) side+=`<div class="enemy-grid">${threats.map(id=>`<div class="enemy-chip" title="${enemyDetails(enemies[id])}">${img(enemies[id])}<span>${n(enemies[id].name)}</span></div>`).join('')}</div>`;
     if(!reverse) side+=label(t('Командир','Commander'),'commander',commanders.filter(c=>c.unlock<=s().unlocked||free).map(c=>[c.id,n(c.name)]),commander)+`<p>${n(commanders.find(c=>c.id===commander).text)}</p>`;
     if(free) {
@@ -90,26 +98,50 @@ export function createViews(ctx) {
 
   function settlement() {
     const names=currencyNames();
-    return screen(t('Поселение','Village'),t('Потратьте добытые в боях ресурсы на полевые улучшения.','Spend resources you earned in battle on field upgrades.'),
-      stats(Object.entries(s().wallet).map(([id,value])=>[names[id],value]))+
-      `<div class="actions" style="margin-bottom:14px">${btn('upgrades',t('Улучшения защитников','Defender upgrades'),'primary')}</div><div class="list-grid">`+
+    const panel=`<div class="village-board">${
       buildings.map(([id,ru,en,desc,english,coin,base])=>{
         const rank=s().buildings[id]??0,cost=base*(rank+1);
-        return `<article class="panel record-card"><h2>${t(ru,en)}</h2><p>${t(desc,english)}</p><progress value="${rank}" max="3" aria-label="${t('Уровень здания','Building level')}"></progress><p>${t('Уровень','Level')} ${rank} / 3</p>${btn('build',rank===3?t('Максимальный уровень','Maximum rank'):`${t('Улучшить','Upgrade')} · ${cost} ${names[coin]}`,'',`data-id="${id}" ${rank===3||s().wallet[coin]<cost?'disabled':''}`)}</article>`;
-      }).join('')+'</div>');
+        const benefit=villageBenefits[id], unlock=defenders[research[id]];
+        const bonus=benefit[0]+t(benefit[1],benefit[2]).replace(/^([^%])/, ' $1');
+        return `<article class="village-building rank-${rank}">
+          ${portrait(buildingFrame(id),'building-art')}
+          <div class="village-building-copy"><h2>${t(ru,en)}</h2>
+            <p>${t(desc,english)} · +${bonus}</p>
+            <div class="village-rank" aria-label="${t('Уровень здания','Building level')} ${rank} / 3">${Array.from({length:3},(_,i)=>`<span class="${i<rank?'filled':''}"></span>`).join('')}</div>
+            <p class="research">${rank>=3?t('Исследование завершено','Research complete'):t('Ранг 3 открывает','Rank 3 unlocks')} · ${n(unlock.name)}</p>
+            ${btn('build',rank===3?t('Максимальный ранг','Maximum rank'):`${t('Улучшить','Upgrade')} · ${cost} ${names[coin]}`,'',`data-id="${id}" ${rank===3||s().wallet[coin]<cost?'disabled':''}`)}
+          </div></article>`;
+      }).join('')
+    }</div>`;
+    return screen(t('Поселение','Village'),t('Развивайте здания за ресурсы, добытые в боях. Исследования на третьем ранге открывают защитников досрочно.','Improve buildings with resources earned in battle. Rank-three research can unlock defenders early.'),
+      stats(Object.entries(s().wallet).map(([id,value])=>[names[id],value]))+
+      `<div class="actions village-actions">${btn('upgrades',t('Улучшения защитников','Defender upgrades'),'primary')}</div>`+panel);
   }
 
   function upgrades() {
     return screen(t('Улучшения защитников','Defender Upgrades'),t('Выберите ветку развития при первом улучшении. Следующие уровни усиливают её.','Choose a branch on the first upgrade. Later levels strengthen that branch.'),
-      `<p class="note">${t('Монеты','Coins')} · ${s().wallet.coins}</p><div class="list-grid">${Object.values(defenders).filter(u=>u.unlock<=s().unlocked).map(u=>{
+      `<p class="note">${t('Монеты','Coins')} · ${s().wallet.coins}</p><div class="list-grid">${Object.values(defenders).filter(u=>defenderUnlocked(s(),u.id)).map(u=>{
         const upgrade=s().upgrades[u.id],rank=upgrade?.level??0,cost=35*(rank+1);
         const paths=upgrade?[upgrade.path]:['power','guard'];
-        return `<article class="panel record-card">${img(u,'entry-art')}<h2>${n(u.name)}</h2><p>${n(u.text)}</p><p>${t('Уровень','Level')} ${rank} / 3</p><div class="actions">${paths.map(path=>btn('upgrade',rank>=3?t('Максимум','Max rank'):`${path==='power'?t('Мощь','Power'):t('Стойкость','Guard')} +${path==='power'?t('12,5% урона','12.5% damage'):t('13% здоровья','13% health')} · ${cost}`,'',`data-id="${u.id}" data-path="${path}" ${rank>=3||cost>s().wallet.coins?'disabled':''}`)).join('')}</div></article>`;
+        return `<article class="panel record-card">${img(u,'entry-art')}<h2>${n(u.name)}</h2><p>${n(u.text)}</p><p>${t('Уровень','Level')} ${rank} / 3</p><div class="mastery-preview">${paths.map(path=>`<p><b>${path==='power'?t('Мощь','Power'):t('Стойкость','Guard')} III</b> · ${n(previewMastery(u,path))}</p>`).join('')}</div><div class="actions">${paths.map(path=>btn('upgrade',rank>=3?t('Максимум','Max rank'):`${path==='power'?t('Мощь','Power'):t('Стойкость','Guard')} ${n(rankEffect(u,path))} · ${cost}`,'',`data-id="${u.id}" data-path="${path}" ${rank>=3||cost>s().wallet.coins?'disabled':''}`)).join('')}</div></article>`;
       }).join('')}</div>`,'settlement');
   }
 
   function enemyDetails(enemy) {
     return traits.filter(([trait])=>enemy[trait]).map(([,ru,en])=>t(ru,en)).join(' · ') || t('Наземный противник','Ground enemy');
+  }
+
+  function enemyAdvice(unit) {
+    if(unit.boss) return n(bossTactics[unit.power]);
+    if(unit.hidden||unit.burrow) return t('Осветите дорожку грибом-фонарём. Подземных также перехватывают корни.','Light the lane with a Glowshroom. Roots can also catch burrowers.');
+    if(unit.air) return t('Поставьте лучников или турели с воздушным наведением. Стены он пролетит.','Bring archers or air-targeting turrets. Walls cannot stop its flight.');
+    if(unit.metal) return t('Магнит снимает броню роботов. Проверьте устойчивость цели к току.','Magnets strip machine armor. Check the target’s resistance to lightning.');
+    if(unit.healer) return t('Дальнобойный снайпер или катапульта поражают целителей в тылу.','Long-range snipers or catapults can reach healers in the back.');
+    if(unit.armor) return t('Пробивающие или электрические атаки обходят физическую броню.','Piercing or electric attacks bypass physical armor.');
+    if(unit.sprint||unit.leap) return t('Замедлите его до того, как он дойдёт до линии стрелков.','Slow it before it reaches your line of shooters.');
+    if(unit.ranged) return t('Держите хрупких бойцов подальше от передовой и атакуйте с тыла.','Keep fragile defenders away from the front and fire from the rear.');
+    if(unit.deathburst) return t('Добейте его издалека, чтобы не потерять защитников при взрыве.','Finish it from range to keep your defenders out of the blast.');
+    return t('Поставьте бойца на этой дорожке и прикройте его от наступления.','Deploy an attacker in this lane and protect it from the advance.');
   }
 
   function codex(section) {
@@ -118,14 +150,16 @@ export function createViews(ctx) {
     ];
     let entries;
     if(section==='defenders') entries=Object.values(defenders).map(unit=>{
-      const locked=unit.unlock>s().unlocked;
+      const locked=!defenderUnlocked(s(),unit.id);
       return `<article class="panel">${locked?'':img(unit,'entry-art')}<h2>${locked?'◇ ':''}${n(unit.name)}</h2><p>${locked?t('Открывается на операции','Unlocks at operation')+' '+unit.unlock:n(unit.text)}</p>${locked?'':chips([unit.hp+' '+t('здоровья','health'),unit.cost+' '+t('бананов','bananas'),unit.cooldown+' '+t('с перезарядки','s cooldown'),...(unit.damage?[unit.damage+' '+t('урона','damage')]:[])])}</article>`;
     });
     else if(section==='enemies'||section==='bosses') entries=(section==='enemies'?enemyIds:bossIds).map(id=>{
       const unit=enemies[id];
-      return `<article class="panel">${img(unit,'entry-art')}<h2>${n(unit.name)}</h2><p>${enemyDetails(unit)}</p>${chips([unit.hp+' '+t('здоровья','health'),unit.damage+' '+t('урона','damage'),...(unit.weak?[t('Слабость','Weakness')+' · '+n(weaknesses[unit.weak])]:[])])}</article>`;
+      const defeatedBefore=unit.boss&&s().stars[(bossIds.indexOf(id)+1)*20];
+      if(!s().stats.seen[id]&&!defeatedBefore) return `<article class="panel intel-locked"><span aria-hidden="true">◇</span><h2>${t('Запись скрыта','Entry sealed')}</h2><p>${t('Завершите бой с этим противником, чтобы открыть запись.','Finish a battle against this opponent to reveal its entry.')}</p></article>`;
+      return `<article class="panel">${img(unit,'entry-art')}<h2>${n(unit.name)}</h2><p>${enemyDetails(unit)}</p><p class="enemy-advice">${enemyAdvice(unit)}</p>${chips([unit.hp+' '+t('здоровья','health'),unit.damage+' '+t('урона','damage'),...(unit.weak?[t('Слабость','Weakness')+' · '+n(weaknesses[unit.weak])]:[])])}</article>`;
     });
-    else if(section==='commanders') entries=commanders.map(c=>`<article class="panel">${img(c,'entry-art')}<h2>${n(c.name)}</h2><p>${n(c.text)}</p>${chips([`${c.cooldown} ${t('с перезарядки','s cooldown')}`,t('Операция','Operation')+' '+c.unlock])}</article>`);
+    else if(section==='commanders') entries=commanders.filter(c=>c.unlock<=s().unlocked).map(c=>`<article class="panel">${img(c,'entry-art')}<h2>${n(c.name)}</h2><p>${n(c.text)}</p>${chips([`${c.cooldown} ${t('с перезарядки','s cooldown')}`,t('Операция','Operation')+' '+c.unlock])}</article>`);
     else if(section==='worlds') entries=worlds.map(w=>`<article class="panel"><img class="entry-art" src="${worldPath(w.id)}" style="object-fit:cover;border-radius:6px" alt=""><h2>${n(w.name)}</h2><p>${n(w.story)}</p></article>`);
     else entries=(section==='combos'?combos:effects).map(([ru,en,desc,english])=>`<article class="panel"><h2>${t(ru,en)}</h2><p>${t(desc,english)}</p></article>`);
     return screen(t('Энциклопедия','Field Guide'),t('Характеристики защитников, слабости противников и взаимодействия эффектов.','Defender stats, enemy weaknesses, and combat interactions.'),
@@ -178,7 +212,7 @@ export function createViews(ctx) {
       <div class="bossbar" id="bossbar" hidden><strong id="boss-name"></strong><progress id="boss-hp" max="1" value="1" aria-label="${t('Здоровье босса','Boss health')}"></progress><span id="boss-phase"></span></div>
       <div class="battle-dock"><div class="deck">${keys.map((id,i)=>pick(battle.reverse?enemies[id]:defenders[id],'card',selected===id,i,false,battle.reverse?battle.summonCost(id):defenders[id].cost)).join('')}</div>
       <div class="battle-utility">${battle.reverse?'':btn('ability',n(battle.commander.name),'primary','id="ability" title="'+n(battle.commander.text)+'"')+btn('salvage',t('Разобрать','Salvage'),'','aria-pressed="false" id="salvage"')}</div></div>
-      <p class="battle-tip" id="battle-tip">${s().settings.hints?tip:''}</p>
+            <div class="battle-tip-bar"><p class="battle-tip" id="battle-tip">${s().settings.hints?tip:''}</p><button hidden class="tutorial-skip" type="button" data-action="skip-lesson">${t('Пропустить','Skip')}</button></div>
     </main>`;
   }
 
@@ -191,6 +225,7 @@ export function createViews(ctx) {
     } else if(kind==='result') {
       title=data.won?t('Победа!','Victory!'):t('Поражение','Defeat');
       desc=data.won?t('Рубеж удержан. Отряд возвращается в штаб.','The line held. Your squad returns to headquarters.'):t('Подготовьте новый отряд и попробуйте ещё раз.','Rebuild your squad and try again.');
+      if(data.chapter) desc=n(data.chapter);
       if(data.reverse&&data.won) desc=t('Ваши захватчики прорвали оборону.','Your raiders broke through the defense.');
       const names=currencyNames();
       details=chips([[t('Враги','Enemies'),data.kills],...(data.survival?[[t('Волны','Waves'),data.wave]]:[]),...Object.entries(data.earned).filter(([,v])=>v).map(([id,value])=>[names[id],'+'+value])].map(([key,value])=>key+' '+value));

@@ -1,7 +1,13 @@
-import { artIndex, colors, worldPath } from './art.js';
+import { artFrame, colors, worldPath } from './art.js';
 
 const clamp=(v,min,max)=>Math.max(min,Math.min(v,max));
 const TAU=Math.PI*2;
+const bossMotion={
+  charge:[2.2,-.12,.025,'#ef915f'],summon:[3,.1,.17,'#a98cff'],flood:[1.4,.15,.045,'#68ffca'],
+  sand:[3.8,-.13,.028,'#ffc86b'],portal:[2.4,.18,.13,'#c7a2ff'],frost:[1.45,-.08,.052,'#9bdeff'],
+  magma:[1.85,.13,.02,'#ff8152'],barrage:[1.8,-.09,.025,'#fbba77'],shield:[4.1,.23,.21,'#65ffe8'],
+  rift:[2.9,-.17,.094,'#ed92ff'],
+};
 const recentImages=new Map();
 function image(index,path) {
   let asset=recentImages.get(index);
@@ -47,6 +53,11 @@ export class ArenaRenderer {
     this.quality=quality;
     this.background=image('world-'+level.world,worldPath(level.world));
     this.particles=[];
+    this.particlePool=[];
+    this.boardCache=document.createElement('canvas');
+    this.cacheRevision=-1;
+    this.shake=0;
+    this.reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.effects=[];
     this.fallen=[];
     this.size={w:1,h:1,x:0,y:0,cw:1,ch:1};
@@ -62,6 +73,9 @@ export class ArenaRenderer {
     this.scale=Math.min(window.devicePixelRatio||1,this.quality==='low'?1:1.75,1680/w);
     this.canvas.width=Math.round(w*this.scale);
     this.canvas.height=Math.round(h*this.scale);
+    this.boardCache.width=this.canvas.width;
+    this.boardCache.height=this.canvas.height;
+    this.cacheRevision=-1;
     const tall=h>w*.9;
     const inset=tall?.07:.105;
     this.size={w,h,x:w*inset,y:h*.115,cw:w*(.94-inset)/this.level.cols,ch:h*.8/this.level.rows};
@@ -89,24 +103,37 @@ export class ArenaRenderer {
 
   sprite(unit,x,y,size,clock,enemy=false) {
     const {ctx}=this;
-    const id=artIndex(unit.spec);
-    const bitmap=image(id,'./assets/unit-'+id+'.webp');
+    const frame=artFrame(unit.spec);
+    const bitmap=image(frame.path,frame.path);
     const air=enemy&&unit.spec.air;
-    const vertical=Math.sin(clock*(enemy?8:3.3)+(unit.uid??unit.col*3))*(enemy?2.1:1);
-    const lift=air?size*.15+Math.sin(clock*4)*4:0;
-    const lean=unit.pose>0?(enemy?-1:1)*unit.pose*size*.29:0;
-    ellipse(ctx,x,y+size*.22,size*.31,size*.085,'#03091691');
+    const motion=enemy&&unit.spec.boss?bossMotion[unit.spec.power]:null;
+    const stride=enemy&&unit.moving&&!unit.effects?.freeze;
+    const phase=clock*(motion?.[0]??(stride?5+unit.spec.speed*7:3.3))+(unit.uid??unit.col*3);
+    const pace=Math.sin(phase);
+    const windup=motion&&unit.telegraph>0;
+    const factor=this.reduceMotion?0:1;
+    const vertical=pace*(stride?Math.min(3,size*.055):1)*factor;
+    const lift=((air?size*.15+Math.sin(clock*4)*4:0)+(motion?size*motion[2]*(1+pace*.34):0))*factor;
+    const lean=unit.pose>0?(enemy?-1:1)*unit.pose*size*.34*factor:0;
+    const slant=(motion?(pace*motion[1]+(windup?motion[1]:0)):(stride?pace*.055:unit.pose*.11))*factor;
+    if(!this.dense||!enemy||unit.spec.boss) ellipse(ctx,x,y+size*.22,size*.31,size*.085,'#03091691');
     ctx.save();
     if(enemy && ((unit.spec.hidden&&unit.x>=3&&!unit.effects.reveal)||(unit.spec.burrow&&unit.x>2.6))) ctx.globalAlpha=.37;
     const frozen=enemy&&unit.effects.freeze>0;
     if(frozen) ellipse(ctx,x,y,size*.44,size*.36,'#7ae0ff5b');
     if(unit.shield>0) ellipse(ctx,x,y,size*.47,size*.43,'#64ddfc40');
+    if(unit.flash>.04) ellipse(ctx,x,y+size*.1,size*.39,size*.24,enemy?'#ffe3af5b':'#f3ffbb4b');
+    if(windup) ellipse(ctx,x,y+size*.14,size*(.37+(unit.phase-1)*.07),size*.145,motion[3]+'55');
     if(enemy&&unit.effects.burn>0) ellipse(ctx,x,y+size*.18,size*.39,size*.19,'#ff934752');
     if(enemy&&unit.effects.poison>0) ellipse(ctx,x,y+size*.18,size*.38,size*.16,'#a8fe6050');
     if(bitmap.complete&&bitmap.naturalWidth) {
       ctx.translate(x+lean,y+vertical-lift);
-      if(unit.flash>0&&this.quality!=='low') ctx.filter=enemy?'brightness(1.68)':'brightness(1.35) saturate(1.3)';
-      ctx.drawImage(bitmap,-size/2,-size*.61,size,size);
+      ctx.rotate(slant);
+      const scaleY=stride?1+pace*.045*factor:1;
+      ctx.scale(1,scaleY);
+      const sw=bitmap.naturalWidth/frame.columns,sh=bitmap.naturalHeight/frame.columns;
+      const sx=(frame.index%frame.columns)*sw,sy=Math.floor(frame.index/frame.columns)*sh;
+      ctx.drawImage(bitmap,sx,sy,sw,sh,-size/2,-size*.61,size,size);
     } else {
       ctx.fillStyle=enemy?'#d48e62':'#a9d084';
       ctx.beginPath();ctx.moveTo(x-size*.32,y+size*.2);ctx.lineTo(x-size*.21,y-size*.29);
@@ -125,9 +152,10 @@ export class ArenaRenderer {
   }
 
   feed(events) {
-    const reduced=this.quality==='low';
+    const reduced=this.quality==='low'||this.dense;
     for(const ev of events) {
       if(ev.row===undefined) continue;
+      if(ev.type==='explode'&&ev.heavy&&!this.reduceMotion&&this.quality!=='low') this.shake=.23;
       const style=ev.type==='collect'?'#ffde72':ev.type==='place'?'#d5ef88':colors[ev.kind]??'#f1ba70';
       if(ev.type==='fall') this.fallen.push({unit:ev.tower,row:ev.row,x:ev.x,age:0});
       if(ev.type==='defeat') this.fallen.push({unit:ev.enemy,row:ev.row,x:ev.x,age:0,enemy:true});
@@ -135,7 +163,9 @@ export class ArenaRenderer {
         const count=reduced?2:ev.type==='explode'?22:ev.type==='guard'?14:ev.type==='shoot'?3:7;
         for(let i=0;i<count&&this.particles.length<150;i++){
           const a=Math.random()*TAU;
-          this.particles.push({row:ev.row,x:ev.x,dx:0,dy:0,vx:Math.cos(a)*(10+Math.random()*65),vy:Math.sin(a)*50-18,age:0,life:.21+Math.random()*.32,color:style,r:1+Math.random()*3});
+          const particle=this.particlePool.pop()??{};
+          Object.assign(particle,{row:ev.row,x:ev.x,dx:0,dy:0,vx:Math.cos(a)*(10+Math.random()*65),vy:Math.sin(a)*50-18,age:0,life:.21+Math.random()*.32,color:style,r:1+Math.random()*3});
+          this.particles.push(particle);
         }
       }
       if(['collect','salvage','guard','explode','combo','boss'].includes(ev.type)) this.effects.push({...ev,age:0});
@@ -145,36 +175,66 @@ export class ArenaRenderer {
     if(this.fallen.length>20) this.fallen.splice(0,this.fallen.length-20);
   }
 
-  board(battle,cursor,time) {
-    const {ctx,size:{w,h,x,y,cw,ch}}=this;
-    if(this.background.complete&&this.background.naturalWidth) ctx.drawImage(this.background,0,0,w,h);
+  roundTile(ctx,x,y,w,h,r) {
+    ctx.beginPath();
+    if(ctx.roundRect) ctx.roundRect(x,y,w,h,r);
+    else ctx.rect(x,y,w,h);
+  }
+
+  updateBoard(battle) {
+    const {size:{w,h,x,y,cw,ch},scale}=this;
+    const ctx=this.boardCache.getContext('2d',{alpha:false});
+    ctx.setTransform(scale,0,0,scale,0,0);
+    const ready=this.background.complete&&this.background.naturalWidth>0;
+    if(ready) ctx.drawImage(this.background,0,0,w,h);
     else {ctx.fillStyle='#243826';ctx.fillRect(0,0,w,h);}
     ctx.fillStyle='#08190836';ctx.fillRect(0,0,w,h);
     const tileColors={water:'#2a80a269',lava:'#a13d1f87',power:'#39c5af47',rubble:'#473b32a5'};
-    for(let row=0;row<battle.level.rows;row++){
-      const cy=y+row*ch;
-      const px=x-cw*.48,py=cy+ch*.51;
-      if(!battle.reverse){
-        ellipse(ctx,px,py,Math.min(cw*.25,16),Math.min(ch*.18,12),battle.guards[row]?'#eada723a':'#100f11aa');
-        ctx.fillStyle=battle.guards[row]?'#d5e882':'#7b6957';
-        ctx.font='bold '+Math.max(10,Math.min(cw*.28,16))+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-        ctx.fillText(battle.guards[row]?'◆':'·',px,py);
+    for(let row=0;row<battle.level.rows;row++) for(let col=0;col<battle.level.cols;col++){
+      const cx=x+col*cw,cy=y+row*ch;
+      const terrain=battle.terrain[row][col];
+      ctx.fillStyle=tileColors[terrain]??((row+col)%2?'#a1cf6a16':'#04160d15');
+      this.roundTile(ctx,cx+1,cy+1,cw-2,ch-2,Math.min(7,cw*.12));
+      ctx.fill();
+      ctx.strokeStyle='#c5dd8e30';ctx.lineWidth=1;ctx.stroke();
+      if(terrain!=='ground') {
+        ctx.fillStyle='#fcf1d29e';ctx.font='bold '+Math.min(18,cw*.34)+'px sans-serif';ctx.textAlign='center';
+        ctx.fillText({water:'≈',lava:'≋',power:'ϟ',rubble:'▱'}[terrain],cx+cw*.17,cy+ch*.83);
       }
-      for(let col=0;col<battle.level.cols;col++){
-        const cx=x+col*cw;
-        const terrain=battle.terrain[row][col];
-        const focused=cursor?.row===row&&cursor?.col===col;
-        const valid=focused&&cursor.valid;
-        ctx.fillStyle=focused?(valid?'#c6ed7e4c':'#f1ae6350'):tileColors[terrain]??((row+col)%2?'#a1cf6a16':'#04160d15');
-        ctx.beginPath();ctx.roundRect(cx+1,cy+1,cw-2,ch-2,Math.min(7,cw*.12));ctx.fill();
-        ctx.strokeStyle=focused?(valid?'#e5fca9':'#ffc480'):'#c5dd8e30';
-        ctx.lineWidth=focused?1.7:1;ctx.stroke();
-        if(terrain!=='ground') {
-          const label={water:'≈',lava:'≋',power:'ϟ',rubble:'▱'}[terrain];
-          ctx.fillStyle='#fcf1d29e';ctx.font='bold '+Math.min(18,cw*.34)+'px sans-serif';ctx.textAlign='center';
-          ctx.fillText(label,cx+cw*.17,cy+ch*.83);
-        }
+    }
+    const aura=battle.level.boss&&bossMotion[battle.bossPower];
+    if(aura){
+      ctx.strokeStyle=aura[3]+'79';ctx.lineWidth=2;
+      ctx.strokeRect(x-4,y-4,cw*battle.level.cols+8,ch*battle.level.rows+8);
+      for(const row of [0,battle.level.rows-1]){
+        const py=y+(row+.5)*ch;
+        ctx.fillStyle=aura[3]+'94';ctx.beginPath();
+        ctx.moveTo(w*.965,py-5);ctx.lineTo(w*.98,py);ctx.lineTo(w*.965,py+5);ctx.lineTo(w*.95,py);ctx.fill();
       }
+    }
+    this.cacheRevision=battle.terrainRevision;
+    this.backgroundReady=ready;
+  }
+
+  board(battle,cursor,time) {
+    const {ctx,size:{w,h,x,y,cw,ch}}=this;
+    const ready=this.background.complete&&this.background.naturalWidth>0;
+    if(this.cacheRevision!==battle.terrainRevision||ready!==this.backgroundReady) this.updateBoard(battle);
+    ctx.drawImage(this.boardCache,0,0,w,h);
+    if(!battle.reverse) for(let row=0;row<battle.level.rows;row++){
+      const px=x-cw*.48,py=y+(row+.51)*ch;
+      ellipse(ctx,px,py,Math.min(cw*.25,16),Math.min(ch*.18,12),battle.guards[row]?'#eada723a':'#100f11aa');
+      ctx.fillStyle=battle.guards[row]?'#d5e882':'#7b6957';
+      ctx.font='bold '+Math.max(10,Math.min(cw*.28,16))+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(battle.guards[row]?'◆':'·',px,py);
+    }
+    if(cursor){
+      const cx=x+cursor.col*cw,cy=y+cursor.row*ch;
+      ctx.fillStyle=cursor.valid?'#c6ed7e4c':'#f1ae6350';
+      this.roundTile(ctx,cx+1,cy+1,cw-2,ch-2,Math.min(7,cw*.12));
+      ctx.fill();
+      ctx.strokeStyle=cursor.valid?'#e5fca9':'#ffc480';
+      ctx.lineWidth=1.7;ctx.stroke();
     }
     const weather=battle.level.weather;
     const mist={night:'#17174635',fog:'#d4e5e321',storm:'#18295335',snow:'#d0edff20',sand:'#dc964532',heat:'#ca573712',wind:'#8cc8ef14'};
@@ -195,6 +255,7 @@ export class ArenaRenderer {
     const {w,h,cw,ch}=size;
     if(w<2||h<2) return;
     ctx.setTransform(scale,0,0,scale,0,0);
+    this.dense=battle.enemies.length>58;
     this.board(battle,cursor,clock);
     const base=Math.min(cw*1.12,ch*.97,w*.12);
     for(const effect of this.fallen) {
@@ -207,6 +268,9 @@ export class ArenaRenderer {
       ctx.restore();
     }
     this.fallen=this.fallen.filter(entry=>entry.age<=.3);
+    this.shake=Math.max(0,this.shake-delta);
+    ctx.save();
+    if(this.shake) ctx.translate(Math.sin(clock*108)*this.shake*12,Math.cos(clock*96)*this.shake*7);
     for(let row=0;row<battle.level.rows;row++){
       for(const tower of battle.grid[row]) if(tower){
         const p=this.position(row,tower.col);
@@ -221,6 +285,7 @@ export class ArenaRenderer {
         this.sprite(enemy,p.x,p.y,base*(enemy.spec.boss?1.6:1),clock,true);
       }
     }
+    ctx.restore();
     for(const shot of battle.projectiles) {
       const p=this.position(shot.row,shot.x);
       const arc=shot.attack.type==='heavy'?Math.sin(Math.min(Math.PI,shot.time*6))*ch*.19:0;
@@ -239,15 +304,20 @@ export class ArenaRenderer {
       banana(ctx,p.x,p.y,r*.78);
       ctx.restore();
     }
-    for(const p of this.particles) {
+    for(let i=this.particles.length-1;i>=0;i--){
+      const p=this.particles[i];
       p.age+=delta;p.dx+=p.vx*delta;p.dy+=p.vy*delta;p.vy+=delta*77;
-      if(p.age>p.life) continue;
+      if(p.age>p.life){
+        const last=this.particles.pop();
+        if(i<this.particles.length) this.particles[i]=last;
+        this.particlePool.push(p);
+        continue;
+      }
       const center=this.position(p.row,p.x);
       ctx.globalAlpha=1-p.age/p.life;
       ellipse(ctx,center.x+p.dx,center.y+p.dy,p.r,p.r,p.color);
     }
     ctx.globalAlpha=1;
-    this.particles=this.particles.filter(p=>p.age<=p.life);
     for(const effect of this.effects) {
       effect.age+=delta;
       const age=effect.age;

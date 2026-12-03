@@ -1,7 +1,10 @@
 import { VERSION,buildings,bossIds,commanders,defenders,enemies,enemyIds,makeLevel,modes,trials,weatherRules,worlds } from './content.js';
 import { Battle,battleSnapshot,restoreBattle,tickFrame } from './engine.js';
 import { achievements,award,createSave,importSave,loadSave,nextCampaign,storeSave } from './save.js';
-import { artPath,worldPath } from './art.js';
+import { artFrame,buildingFrame,worldPath } from './art.js';
+import { defenderUnlocked,research,previewMastery,rankEffect,villageBenefits } from './progression.js';
+import { bossTactics,chapterEnds } from './operations.js';
+import { fieldLesson } from './tutorial.js';
 import { ArenaRenderer } from './render.js';
 import { GameAudio } from './audio.js';
 import { createViews } from './views.js';
@@ -25,25 +28,27 @@ function bootstrap() {
   let battle=null,renderer=null,ui=null,selected=null,cursor=null,salvaging=false,speed=1;
   let previousFrame=performance.now(),hudAfter=0,frame={accumulator:0},visibleClock=0;
   let paused=false, modal='',dialogOrigin=null,result=null,announcementUntil=0,toastTimer=0;
-  let installPrompt=null;
+  let installPrompt=null,tutorialSkipped=false,shownLesson=null;
   const audio=new GameAudio(profile.settings);
   const t=(ru,en)=>profile.settings.language==='ru'?ru:en;
   const n=pair=>pair?.[t(0,1)]??'';
-  const views=createViews({t,n,s:()=>profile,artPath,worldPath,VERSION,worlds,defenders,enemies,enemyIds,bossIds,commanders,modes,buildings,weatherRules,trials,traits,weaknesses,combos,effects,achievements,nextCampaign});
+  const views=createViews({t,n,s:()=>profile,artFrame,buildingFrame,worldPath,VERSION,worlds,defenders,enemies,enemyIds,bossIds,commanders,modes,buildings,weatherRules,trials,traits,weaknesses,combos,effects,achievements,nextCampaign,defenderUnlocked,research,previewMastery,rankEffect,villageBenefits,bossTactics});
   const checkpointKey='makak.battle.v1';
+  const checkpointVersion=1;
   let checkpoint=readCheckpoint();
 
   function readCheckpoint(){
     try {
       const value=JSON.parse(storage.getItem(checkpointKey));
-      return value?.version===VERSION&&value?.battle?.status==='running'?value:null;
+      const compatible=value?.version===checkpointVersion||value?.version==='0.9.0-beta.1';
+      return compatible&&value?.battle?.status==='running'?value:null;
     } catch {return null;}
   }
 
   function recordBattle() {
     if(!battle || battle.status!=='running') return;
     try {
-      checkpoint={version:VERSION,battle:battleSnapshot(battle),speed, selected, bossSequence, bossRun};
+      checkpoint={version:checkpointVersion,battle:battleSnapshot(battle),speed, selected, bossSequence, bossRun, tutorialSkipped};
       storage.setItem(checkpointKey,JSON.stringify(checkpoint));
     } catch {}
   }
@@ -125,7 +130,7 @@ function bootstrap() {
   }
 
   function draft() {
-    const pool=Object.values(defenders).filter(d=>d.unlock<=profile.unlocked);
+    const pool=Object.values(defenders).filter(d=>defenderUnlocked(profile,d.id));
     for(let i=pool.length-1;i>0;i--) {
       const where=Math.floor(Math.random()*(i+1));
       [pool[i],pool[where]]=[pool[where],pool[i]];
@@ -179,12 +184,10 @@ function bootstrap() {
     frame.accumulator=0;
     hudAfter=0;
     announcementUntil=0;
-    if(!returning) speed=1;
+    if(!returning) {speed=1;tutorialSkipped=false;}
+    shownLesson=null;
     nav('battle');
     recordBattle();
-    if(!returning&&profile.settings.hints&&briefing.number===1&&briefing.mode==='campaign') {
-      announce(t('Фермеры дают бананы. Метатели защищают дорожку.','Farmers grow bananas. Slingers defend a lane.'),4.4);
-    }
   }
 
   function bindArena() {
@@ -192,7 +195,7 @@ function bootstrap() {
     const canvas=$('#battlefield');
     renderer=new ArenaRenderer(canvas,battle.level,profile.settings.quality);
     ui={canvas,bananas:$('#bananas'),meter:$('#wave-meter'),wave:$('#wave-progress'),integrity:$('#integrity'),
-      banner:$('#battle-announcement'),tip:$('#battle-tip'),cards:[...app.querySelectorAll('.deck .pick')],ability:$('#ability'),
+      banner:$('#battle-announcement'),tip:$('#battle-tip'),skip:$('.tutorial-skip'),cards:[...app.querySelectorAll('.deck .pick')],ability:$('#ability'),
       speed:$('#battle-speed'),salvage:$('#salvage'),bossbar:$('#bossbar'),bossName:$('#boss-name'),bossHp:$('#boss-hp'),bossPhase:$('#boss-phase')};
     const target=ev=>{
       const rect=canvas.getBoundingClientRect();
@@ -220,6 +223,7 @@ function bootstrap() {
         hoverCell({row,col});
       } else if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();actOnTile(cursor??{row:0,col:0});}
     });
+    ui.defaultTip=ui.tip.textContent;
     updateHud();
   }
 
@@ -263,8 +267,26 @@ function bootstrap() {
     announcementUntil=performance.now()+seconds*1000;
   }
 
+  function updateLesson() {
+    const lesson=!tutorialSkipped&&profile.settings.hints?fieldLesson(battle,selected):null;
+    const reserve=battle.level.actionLimit
+      ? t('Осталось размещений','Placements left')+' · '+Math.max(0,battle.level.actionLimit-battle.actions)
+      : '';
+    const display=lesson?n(lesson.text):reserve||ui.defaultTip;
+    if(ui.tip.textContent!==display) ui.tip.textContent=display;
+    ui.tip.parentElement.classList.toggle('active-lesson',Boolean(lesson));
+    if(ui.skip) ui.skip.hidden=!lesson;
+    if(lesson?.id!==shownLesson){
+      shownLesson=lesson?.id;
+      if(lesson) live.textContent=n(lesson.text);
+    }
+    for(const card of ui.cards) card.classList.toggle('lesson-target',lesson?.target===card.dataset.id);
+    ui.ability?.classList.toggle('lesson-target',lesson?.target==='commander');
+  }
+
   function updateHud() {
     if(!ui||!battle) return;
+    updateLesson();
     const text=(element,value)=>{
       const str=String(value);
       if(element.textContent!==str) element.textContent=str;
@@ -313,7 +335,7 @@ function bootstrap() {
     const events=battle.events.splice(0,battle.events.length);
     renderer.feed(events);
     for(const e of events) {
-      audio.effect(e.type);
+      audio.effect(e.type==='wave'&&e.final?'final':e.type,e.kind);
       if(e.type==='wave') announce(e.final?t('Финальная волна!','Final wave!'):t('Волна','Wave')+' '+e.wave);
       else if(e.type==='guard') announce(t('Сработал защитный заслон.','A last-line guard deployed.'));
       else if(e.type==='bossArrival') announce(n(e.enemy.spec.name)+' · '+t('Босс на поле','Boss approaching'));
@@ -332,7 +354,8 @@ function bootstrap() {
     const earned=award(profile,battle,battle.level.number,battle.level.mode);
     persist();
     const won=battle.status==='won';
-    result={won,earned,kills:battle.kills,wave:battle.wave,reverse:battle.reverse,survival:battle.level.mode==='survival',
+    const chapter=won&&battle.level.boss&&battle.level.mode==='campaign'?chapterEnds[battle.level.world]:null;
+    result={won,earned,kills:battle.kills,wave:battle.wave,chapter,reverse:battle.reverse,survival:battle.level.mode==='survival',
       next:won&&((battle.level.mode==='campaign'&&battle.level.number<200)||(battle.level.mode==='boss'&&bossSequence.length>0))};
     const after=achievements(profile).filter(x=>x.done).length;
     if(after>badges) {audio.effect('achievement');note(t('Открыто достижение!','Achievement unlocked!'));}
@@ -391,6 +414,7 @@ function bootstrap() {
       bossRun=Boolean(pending.bossRun);
       speed=[1,1.5,2].includes(pending.speed)?pending.speed:1;
       selected=pending.selected;
+      tutorialSkipped=Boolean(pending.tutorialSkipped);
       begin(restored,true);
       pause();
     } catch {
@@ -434,7 +458,7 @@ function bootstrap() {
   }
 
   function improve(id,path) {
-    if(!Object.hasOwn(defenders,id)||defenders[id].unlock>profile.unlocked||!['power','guard'].includes(path)) return;
+    if(!defenderUnlocked(profile,id)||!['power','guard'].includes(path)) return;
     const current=profile.upgrades[id];
     const rank=current?.level??0,cost=35*(rank+1);
     if(rank>=3||profile.wallet.coins<cost||current&&current.path!==path) return;
@@ -508,6 +532,7 @@ function bootstrap() {
       case 'reroll':draft();refreshAt('reroll');break;
       case 'start':if(picks.length||briefing.mode==='reverse') prepareBattle();break;
       case 'card':choose(id);break;
+      case 'skip-lesson':tutorialSkipped=true;updateHud();recordBattle();break;
       case 'ability':
         if(battle.ability()){announce(n(battle.commander.text));recordBattle();updateHud();}
         else if(battle.commander.id==='restore') note(t('Для восстановления нужна свободная клетка павшего защитника.','Restoring a fallen defender requires its original cell to be empty.'));

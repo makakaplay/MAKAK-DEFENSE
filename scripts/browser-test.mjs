@@ -61,6 +61,11 @@ async function testBrowser() {
     await action('start').click();
     const canvas=page.locator('#battlefield');
     await canvas.waitFor();
+    assert.match(await page.locator('#battle-tip').innerText(),/Select the farmer/);
+    await action('card','farmer').click();
+    assert.match(await page.locator('#battle-tip').innerText(),/tile on the left/);
+    await action('skip-lesson').click();
+    assert.equal(await action('skip-lesson').isVisible(),false);
     await action('card','thrower').click();
     const area=await canvas.boundingBox();
     const clickCell=(row,col)=>page.mouse.click(area.x+area.width*(.105+(col+.5)*.835/9),area.y+area.height*(.115+(row+.51)*.8/5));
@@ -120,9 +125,18 @@ async function testBrowser() {
     assert.equal(file.suggestedFilename(),'makak-defense-save.json');
     await page.locator('#save-file').setInputFiles({
       name:'battle-test.json',mimeType:'application/json',
-      buffer:Buffer.from(JSON.stringify({version:1,level:21,coins:140,settings:{language:'en'},stars:{20:2}})),
+      buffer:Buffer.from(JSON.stringify({version:1,level:21,coins:140,seeds:100,settings:{language:'en'},stars:{20:2},buildings:{farm:2}})),
     });
     await page.locator('#live').getByText('Save imported.').waitFor();
+    await action('settlement').click();
+    await page.locator('.village-building.rank-2').getByText('Farm',{exact:true}).waitFor();
+    await action('build','farm').click();
+    await page.locator('.village-building.rank-3').getByText('Research complete · Banana Palm').waitFor();
+    await snap(page,'desktop-village');
+    await action('codex').click();
+    await page.getByRole('heading',{name:'Banana Palm',exact:true}).waitFor();
+    await action('codex-tab','enemies').click();
+    assert.equal(await page.locator('.intel-locked').count(),40);
     await action('home').click();
     await action('continue').click();
     assert.match(await page.locator('.brief-banner h2').innerText(),/21/);
@@ -164,7 +178,7 @@ async function testBrowser() {
     await desktop.close();
     serveUpdate=false;
 
-    for(const [name,width,height] of [['phone-portrait',390,844],['phone-landscape',844,390],['tablet',820,1180],['multitasking',430,770]]) {
+    for(const [name,width,height] of [['phone-portrait',390,844],['phone-landscape',844,390],['tablet',820,1180],['multitasking',430,770],['compact-phone',320,700]]) {
       const context=await browser.newContext({viewport:{width,height},hasTouch:true,deviceScaleFactor:1});
       const device=await context.newPage();
       attach(device);
@@ -183,8 +197,45 @@ async function testBrowser() {
       await snap(device,name+'-battle');
       await context.close();
     }
+    const stressContext=await browser.newContext({viewport:{width:1440,height:900}});
+    const stressPage=await stressContext.newPage();
+    attach(stressPage);
+    await stressPage.goto(url);
+    const stress=await stressPage.evaluate(async()=>{
+      const [{Battle},{ArenaRenderer},{enemyIds,makeLevel}]=await Promise.all([
+        import('./src/engine.js'),import('./src/render.js'),import('./src/content.js')
+      ]);
+      const simulated=new Battle(makeLevel(200,'sandbox',{weather:'storm'}),[]);
+      simulated.incomeAt=200;
+      for(let i=0;i<45;i++) simulated.addTower(['thrower','laser','coil','flower','frost'][i%5],Math.floor(i/9),i%9);
+      for(let i=0;i<95;i++) simulated.spawn({enemy:enemyIds[i%enemyIds.length],row:i%5,x:4.7+(i%11)*.4});
+      const canvas=document.createElement('canvas');
+      canvas.style.cssText='display:block;width:1080px;height:540px';
+      document.body.replaceChildren(canvas);
+      const drawing=new ArenaRenderer(canvas,simulated.level,'high');
+      const times=[];
+      let frameCount=0,previous=performance.now();
+      await new Promise(resolve=>{
+        function next(time) {
+          const duration=time-previous;
+          previous=time;
+          simulated.step(1/30);
+          drawing.feed(simulated.events.splice(0));
+          drawing.draw(simulated,null,Math.min(.07,duration/1000),time/1000);
+          if(frameCount++>25) times.push(duration);
+          if(times.length<100) requestAnimationFrame(next);
+          else resolve();
+        }
+        requestAnimationFrame(next);
+      });
+      drawing.destroy();
+      times.sort((a,b)=>a-b);
+      return {meanFps:1000/(times.reduce((x,y)=>x+y)/times.length),p95FrameMs:times[94],initialTowers:45,initialEnemies:95};
+    });
+    console.log('Desktop stress scene '+JSON.stringify(stress));
+    await stressContext.close();
     assert.deepEqual(errors,[]);
-    console.log('Browser passed: desktop flow, language, deck, placement, cooldown, ability, pause, restart, checkpoint, offline, Service Worker update, save export/import, sandbox, reverse and 4 touch viewports.');
+    console.log('Browser passed: desktop flow, language, deck, placement, cooldown, ability, pause, restart, checkpoint, offline, Service Worker update, save export/import, sandbox, reverse, tutorial, village research, codex and 5 touch viewports.');
   } finally {await browser.close();await new Promise(resolve=>service.close(resolve));}
 }
 

@@ -1,4 +1,5 @@
 import { commanders, defenders, enemies, makeWave, random } from './content.js';
+import { masteryFor } from './progression.js';
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 const distance=(a,b)=>Math.max(Math.abs(a.row-b.row),Math.abs((a.col??a.x)-(b.col??b.x)));
@@ -6,13 +7,15 @@ const organic=d=>!d.spec.metal;
 
 export class Battle {
   constructor(level,deck,options={}) {
-    this.level={...level,waves:[...level.waves]};
+    this.level={...level,waves:[...level.waves],actionLimit:level.actionLimit??(level.trial==='limited'?16:null)};
     this.deck=[...new Set(deck)].filter(id=>id in defenders);
     this.options=options;
     this.reverse=level.mode==='reverse';
     this.random=random(level.number*1473);
     this.grid=Array.from({length:level.rows},()=>Array(level.cols).fill(null));
     this.terrain=level.terrain.map(row=>[...row]);
+    this.terrainRevision=0;
+    this.bossPower=level.boss?enemies[level.boss].power:null;
     this.enemies=[];
     this.projectiles=[];
     this.projectilePool=[];
@@ -30,6 +33,8 @@ export class Battle {
     this.kills=0;
     this.bossKills=0;
     this.placed={};
+    this.seen={};
+    this.facts={collected:0,abilities:0,shatters:0,spores:0,ignitions:0,chains:0,guards:0,salvages:0,healed:0,airKills:0,metalKills:0,breaches:0};
     this.actions=0;
     this.status='running';
     this.incomeAt=8;
@@ -39,6 +44,9 @@ export class Battle {
     this.overclock=0;
     this.serial=0;
     this.reverseAIAt=0;
+    for(const [id,row,col] of level.operation?.garrison??[]) {
+      if(this.cell(row,col)&&Object.hasOwn(defenders,id)) this.addTower(id,row,col);
+    }
     if(level.trial==='outpost') {
       this.outpost=this.addTower('turret',Math.floor(level.rows/2),2);
     }
@@ -61,7 +69,7 @@ export class Battle {
     if(this.terrain[row][col]==='water'&&!spec.aquatic) return 'water';
     if(this.terrain[row][col]==='lava'&&!spec.metal&&!spec.ignite) return 'lava';
     if(this.level.trial==='nature'&&spec.metal) return 'banned';
-    if(this.level.trial==='limited'&&this.actions>=16) return 'limit';
+    if(this.level.actionLimit&&this.actions>=this.level.actionLimit) return 'limit';
     if((this.cooldowns[id]??0)>this.time+1e-6) return 'cooldown';
     if(this.bananas<spec.cost) return 'price';
     return 'ok';
@@ -73,8 +81,9 @@ export class Battle {
     const level=upgrade?.level??0;
     const buildings=this.options.buildings??{};
     const hp=spec.hp*Math.max(1,1+level*(upgrade?.path==='guard'?.13:.055)+(spec.metal?buildings.workshop??0:buildings.training??0)*.05);
-    const tower={id,spec,row,col,hp,maxHp:hp,shield:0,attackAt:this.time+(spec.arm??.22),supportAt:this.time+(spec.income?4:.3),
-      fired:0,flash:0,pose:0,suppress:0,damageScale:1+level*(upgrade?.path==='power'?.125:.065)};
+    const mastery=level>=3?masteryFor(spec,upgrade?.path):null;
+    const tower={id,spec,row,col,hp,maxHp:hp,mastery,shield:mastery==='fortify'?Math.ceil(hp*.16):0,attackAt:this.time+(spec.arm??.22),supportAt:this.time+(spec.income?4:.3),
+      fired:0,flash:0,pose:0,suppress:0,damageScale:1+level*(upgrade?.path==='power'?.125:.065),supportScale:1+(upgrade?.path==='power'?level*.08:0)};
     this.grid[row][col]=tower;
     return tower;
   }
@@ -99,6 +108,8 @@ export class Battle {
       if(this.terrain[row][col]!=='rubble'||this.bananas<20) return false;
       this.bananas-=20;
       this.terrain[row][col]='ground';
+      this.terrainRevision++;
+      this.facts.salvages++;
       this.emit('salvage',{row,x:col,amount:-20});
       return true;
     }
@@ -106,6 +117,7 @@ export class Battle {
     const refund=Math.floor(tower.spec.cost*(.25+(this.options.buildings?.storage??0)*.05));
     this.bananas+=refund;
     this.grid[row][col]=null;
+    this.facts.salvages++;
     this.emit('salvage',{row,x:col,amount:refund,tower});
     return true;
   }
@@ -122,6 +134,7 @@ export class Battle {
     if(index<0) return false;
     const [drop]=this.drops.splice(index,1);
     this.bananas+=drop.amount;
+    this.facts.collected++;
     this.emit('collect',{...drop});
     return true;
   }
@@ -133,6 +146,7 @@ export class Battle {
     const unit={id,spec,row,x:x??this.level.cols-.05,hp,maxHp:hp,armor:spec.armor??0,shield:spec.shield??0,attackAt:0,
       actionAt:this.time+(spec.boss?8:5+this.random()*4),telegraph:0,phase:1,effects:{},flash:0,pose:0,uid:++this.serial};
     this.enemies.push(unit);
+    this.seen[id]=(this.seen[id]??0)+1;
     if(spec.boss) this.emit('bossArrival',{enemy:unit});
     return unit;
   }
@@ -156,6 +170,7 @@ export class Battle {
       case 'restore': this.addTower(this.fallen.id,this.fallen.row,this.fallen.col); this.fallen=null; break;
       case 'quell': for(const enemy of this.enemies) this.hurt(enemy,63,'electric',{stun:3.5}); break;
     }
+    this.facts.abilities++;
     this.emit('ability',{id});
     return true;
   }
@@ -166,11 +181,13 @@ export class Battle {
     if(type==='heavy'&&enemy.effects.freeze>0) {
       damage*=2.6;
       enemy.effects.freeze=0;
+      this.facts.shatters++;
       this.emit('combo',{row:enemy.row,x:enemy.x,combo:'shatter'});
     }
     if((effects.burn||type==='fire')&&enemy.effects.poison>0) {
       damage+=22;
       enemy.effects.poison=0;
+      this.facts.spores++;
       this.emit('combo',{row:enemy.row,x:enemy.x,combo:'spores'});
       for(const other of this.enemies) {
         if(other!==enemy&&other.hp>0&&other.row===enemy.row&&Math.abs(other.x-enemy.x)<1.2) other.hp-=17;
@@ -230,10 +247,13 @@ export class Battle {
     tower.fired++;
     tower.pose=.22;
     const boost=spec.metal&&this.overclock>this.time?.66:1;
-    const haste=towers.some(t=>t.spec.haste&&t!==tower&&(!t.spec.metalBoost||spec.metal)&&distance(t,tower)<=t.spec.aura)?.73:1;
+    const haste=towers.reduce((current,ally)=>{
+      if(!ally.spec.haste||ally===tower||(ally.spec.metalBoost&&!spec.metal)||distance(ally,tower)>ally.spec.aura) return current;
+      return Math.min(current,ally.spec.haste*(ally.mastery==='tempo'?.88:1));
+    },1);
     const weatherDelay=this.level.weather==='snow'?1.16:this.level.weather==='wind'&&tower.col>3?1.25:1;
     const charge=this.terrain[tower.row][tower.col]==='power'?.8:1;
-    tower.attackAt=this.time+spec.period*boost*haste*weatherDelay*charge*(this.haste>this.time?.55:1);
+    tower.attackAt=this.time+spec.period*boost*haste*weatherDelay*charge*(tower.mastery==='tempo'?.85:1)*(this.haste>this.time?.55:1);
     const attack={...spec,damage:spec.damage*tower.damageScale,freeze:spec.freezeEvery&&tower.fired%spec.freezeEvery===0?2.45:0};
     const target=targets[0];
     if(spec.trap||spec.range<2.1||spec.type==='electric'||spec.type==='arcane'||spec.line) {
@@ -265,6 +285,7 @@ export class Battle {
       const radius=attack.chain?(wet?3:1.75):attack.splash;
       const rowLimit=attack.cross||wet?1:0;
       const hits=this.enemies.filter(e=>!handled.has(e.uid)&&e.hp>0&&Math.abs(e.row-target.row)<=rowLimit&&Math.abs(e.x-target.x)<=radius&&(!e.spec.air||attack.air));
+      if(attack.chain&&wet&&hits.length) this.facts.chains++;
       for(const enemy of hits.slice(0,attack.chain?attack.chain+(wet?1:0)-1:18)) {
         if(attack.pull) enemy.x+=(target.x-enemy.x)*.64;
         this.hurt(enemy,attack.damage*.63,attack.type,attack);
@@ -285,6 +306,7 @@ export class Battle {
         if(torch?.spec.ignite&&col>p.from&&oldX<col+.5) {
           p.flaming=true;
           p.attack={...p.attack,burn:4};
+          this.facts.ignitions++;
           this.emit('combo',{row:p.row,x:col,combo:'ignite'});
         }
       }
@@ -305,19 +327,26 @@ export class Battle {
     tower.flash=Math.max(0,tower.flash-dt);
     tower.pose=Math.max(0,tower.pose-dt);
     tower.suppress=Math.max(0,tower.suppress-dt);
-    if(spec.regen) tower.hp=Math.min(tower.maxHp,tower.hp+spec.regen*dt);
+    const regen=(spec.regen??0)+(tower.mastery==='fortify'?3:0);
+    if(regen) tower.hp=Math.min(tower.maxHp,tower.hp+regen*dt);
     if(this.terrain[tower.row][tower.col]==='lava'&&spec.metal) this.hurtTower(tower,2*dt);
     if(this.time>=tower.supportAt&&(spec.income||spec.heal||spec.shield||spec.hex)) {
-      tower.supportAt=this.time+spec.period;
+      const supportBoost=(tower.supportScale??1)*(tower.mastery==='medic'?1.25:1);
+      tower.supportAt=this.time+spec.period*(tower.mastery==='tempo'?.85:1);
       if(spec.income&&!this.reverse) {
-        if(spec.automatic) { this.bananas+=spec.income; this.emit('collect',{row:tower.row,x:tower.col,amount:spec.income}); }
-        else { this.drop(tower.row,tower.col,spec.income); this.emit('grow',{row:tower.row,x:tower.col}); }
+        const income=Math.round(spec.income*(tower.supportScale??1))+(tower.mastery==='harvest'?12:0);
+        if(spec.automatic) { this.bananas+=income; this.emit('collect',{row:tower.row,x:tower.col,amount:income}); }
+        else { this.drop(tower.row,tower.col,income); this.emit('grow',{row:tower.row,x:tower.col}); }
         tower.pose=.28;
       }
       if(spec.heal||spec.shield) for(const ally of towers) {
         if(distance(tower,ally)>spec.aura||ally.hp<=0||(spec.repair&&organic(ally))||(spec.organic&&!organic(ally))) continue;
-        if(spec.heal) ally.hp=Math.min(ally.maxHp,ally.hp+spec.heal);
-        if(spec.shield) ally.shield=Math.max(ally.shield,spec.shield);
+        if(spec.heal) {
+          const restored=Math.min(Math.max(0,ally.maxHp-ally.hp),spec.heal*supportBoost);
+          ally.hp+=restored;
+          this.facts.healed+=restored;
+        }
+        if(spec.shield) ally.shield=Math.max(ally.shield,spec.shield*supportBoost);
         if(spec.clean) ally.suppress=0;
       }
       if(spec.hex) for(const enemy of this.enemies) if(distance(tower,enemy)<=spec.aura) enemy.effects.weak=3;
@@ -352,6 +381,7 @@ export class Battle {
         for(let r=0;r<this.level.rows;r++) {
           const col=2+(r+unit.phase)%Math.max(1,this.level.cols-3);
           this.terrain[r][col]='water';
+          this.terrainRevision++;
           if(this.grid[r][col]) this.grid[r][col].suppress=6;
         }
         break;
@@ -362,7 +392,7 @@ export class Battle {
         break;
       case 'frost': for(const t of towers) if(Math.abs(t.row-row)<=1) t.attackAt=Math.max(t.attackAt,this.time+4); break;
       case 'magma':
-        for(const t of nearest) { this.hurtTower(t,76); this.terrain[t.row][t.col]='lava'; }
+        for(const t of nearest) { this.hurtTower(t,76); this.terrain[t.row][t.col]='lava'; this.terrainRevision++; }
         break;
       case 'barrage': for(const t of towers.filter(t=>t.col>4&&Math.abs(t.row-row)<=1)) this.hurtTower(t,70); break;
       case 'shield':
@@ -380,6 +410,7 @@ export class Battle {
   stepEnemy(unit,towers,dt) {
     if(unit.hp<=0) return;
     const {spec,effects}=unit;
+    unit.moving=false;
     unit.flash=Math.max(0,unit.flash-dt);
     unit.pose=Math.max(0,unit.pose-dt);
     const burn=this.level.weather==='heat'?10:7;
@@ -413,7 +444,8 @@ export class Battle {
         this.hurtTower(target,damage);
         if(spec.venom||spec.chill||spec.mark) target.suppress=Math.max(target.suppress,spec.chill?4:2.5);
         if(spec.leech) unit.hp=Math.min(unit.maxHp,unit.hp+damage*.55);
-        if(target.spec.thorns) this.hurt(unit,target.spec.thorns,'pierce',{slow:target.spec.chillHit?3:0});
+        const reflection=(target.spec.thorns??0)+(target.mastery==='reflect'?16:0);
+        if(reflection) this.hurt(unit,reflection,'pierce',{slow:target.spec.chillHit?3:0});
         this.emit('bite',{row:unit.row,x:target.col});
       }
       return;
@@ -422,17 +454,20 @@ export class Battle {
     const rush=(spec.sprint&&unit.x>5)||(spec.berserk&&low)||(spec.roll&&unit.x>4)||effects.fury>0;
     const tile=this.terrain[unit.row]?.[Math.max(0,Math.round(unit.x))];
     const flow=tile==='water'&&!spec.aquatic&&!spec.air?.86:1;
+    unit.moving=true;
     unit.x-=dt*spec.speed*(effects.slow>0?.58:1)*(rush?1.35:1)*flow;
     if(unit.x<-.66) {
       unit.escaped=true;
       unit.hp=0;
       if(this.reverse) {
+        this.facts.breaches++;
         this.integrity--;
         this.emit('breach',{row:unit.row,x:-.3});
         if(this.integrity<=0) this.status='won';
       } else if(this.guards[unit.row]&&!spec.boss) {
         this.guards[unit.row]=false;
         for(const other of this.enemies) if(other.row===unit.row&&other.x<2.8&&!other.spec.boss) other.hp=0;
+        this.facts.guards++;
         this.emit('guard',{row:unit.row,x:0});
       } else {
         this.guards[unit.row]=false;
@@ -469,10 +504,26 @@ export class Battle {
     if(this.time>=this.incomeAt){this.incomeAt=this.time+5;this.bananas+=43;}
     if(this.time>=this.reverseAIAt){
       this.reverseAIAt=this.time+8;
-      const row=(Math.floor(this.time/8)*2)%this.level.rows;
-      const choice=Math.floor(this.time/8)%4;
-      const candidates=[3,2,1,4,0].filter(c=>!this.grid[row][c]);
-      if(candidates.length) this.addTower(['thrower','archer','gorilla','frost'][choice],row,candidates[0]);
+      const planned=Array.from({length:this.level.rows},(_,row)=>{
+        const lanes=this.grid[row];
+        const raiders=this.enemies.filter(enemy=>enemy.row===row&&enemy.hp>0);
+        const pressure=raiders.reduce((total,enemy)=>total+1+Math.max(0,7-enemy.x)*.45,0);
+        const occupied=lanes.filter(Boolean).length;
+        const flying=raiders.some(enemy=>enemy.spec.air);
+        const armored=raiders.some(enemy=>enemy.armor>.25);
+        return {row,score:pressure/(occupied+1)-occupied*.4,flying,armored};
+      }).sort((left,right)=>right.score-left.score);
+      for(const {row,flying,armored} of planned) {
+        const tiles=this.grid[row];
+        const col=[3,2,1,4,0].find(c=>!tiles[c]&&this.terrain[row][c]==='ground');
+        if(col===undefined) continue;
+        const towers=tiles.filter(Boolean);
+        const onlySupport=towers.every(tower=>!tower.spec.damage);
+        const choice=flying||armored?'archer':onlySupport?'thrower':
+          towers.some(tower=>tower.spec.block)?'frost':'gorilla';
+        this.addTower(choice,row,col);
+        break;
+      }
     }
   }
 
@@ -512,6 +563,8 @@ export class Battle {
       this.enemies.splice(i,1);
       if(!enemy.escaped) {
         this.kills++;
+        if(enemy.spec.air) this.facts.airKills++;
+        if(enemy.spec.metal) this.facts.metalKills++;
         if(enemy.spec.boss) this.bossKills++;
         this.emit('defeat',{row:enemy.row,x:enemy.x,enemy});
         if(enemy.spec.spawnOnDeath) this.spawn({enemy:enemy.spec.spawnOnDeath,row:enemy.row,x:enemy.x});
@@ -535,8 +588,8 @@ export function tickFrame(battle, frame, step = 1/30) {
 
 
 const stateFields=[
-  'terrain','pending','drops','guards','integrity','maxIntegrity','cooldowns','summonCooldowns','bananas',
-  'time','wave','kills','bossKills','placed','actions','status','incomeAt','abilityAt','haste',
+  'terrain','terrainRevision','pending','drops','guards','integrity','maxIntegrity','cooldowns','summonCooldowns','bananas',
+  'time','wave','kills','bossKills','placed','seen','facts','actions','status','incomeAt','abilityAt','haste',
   'overclock','serial','reverseAIAt','fallen'
 ];
 
