@@ -1,0 +1,49 @@
+name: Publish Android preview
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-android-preview.yml']
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Android debug APK workflow run ID
+        required: true
+      revision:
+        description: Full commit SHA tested by that run
+        required: true
+permissions:
+  actions: read
+  contents: write
+concurrency: android-preview-release
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run || '47178388100' }}
+      REVISION: ${{ inputs.revision || '0c6686896ff5c54348fa50ddbe85e58741c2417b' }}
+    steps:
+      - name: Verify the build and publish its APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          actual="$(gh run view "$BUILD_RUN" --json headSha,conclusion,workflowName --jq '[.headSha,.conclusion,.workflowName] | join("|")')"
+          [[ "$actual" == "$REVISION|success|Android debug APK" ]]
+          version="$(gh api "repos/$GH_REPO/contents/package.json?ref=$REVISION" --jq .content | base64 --decode | jq -r .version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Preview $tag is already published."
+            exit 0
+          fi
+          folder="$RUNNER_TEMP/makak-preview"
+          gh run download "$BUILD_RUN" --name makak-defense-debug --dir "$folder"
+          apk="$folder/makak-defense-debug.apk"
+          test -s "$apk"
+          unzip -Z1 "$apk" | grep -Fx assets/index.html
+          gh release create "$tag" "$apk" --target "$REVISION" --prerelease \
+            --title "MAKAK DEFENSE $version" \
+            --notes "Предварительная версия MAKAK DEFENSE. APK подписан отладочным ключом. Браузерная игра доступна на GitHub Pages."
